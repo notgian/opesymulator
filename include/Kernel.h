@@ -53,8 +53,10 @@ private:
 
     void attachScreen(const std::shared_ptr<ProcessScreen>& process);
 
-    // Shared by "screen -ls" and "report-util"
+    // Helpers for building reports displayed in commands
     std::vector<std::string> buildUtilizationReport();
+    std::vector<std::string> buildProcessSmiReport();
+    std::vector<std::string> buildVmstatReport();
 
     Display mainDisplay_;
     ConsoleScreen consoleScreen_;

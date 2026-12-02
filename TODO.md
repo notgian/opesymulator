@@ -13,7 +13,7 @@ This file will serve as a simple todo listfor what we still need implemented. Ti
   - [x] Implement demand paging allocator: handle page faults when a referenced page is not in a frame, load pages from backing store into a free frame, and select/evict a victim frame when no free frames are available [Gian]
   - [ ] Ensure memory allocation and page fault handling occur when a process is assigned to a CPU worker, retrying the instruction until a valid page/frame is available (NOTE: implement in conjunction with the handling of access violations in the section below)
   - [x] Implement backing store file (`csopesy-backing-store.txt`) read/write operations for swapping/evicting pages or context-switching processes when memory is low [Gian]
-  - [ ] Track memory & CPU metrics: total/used/free memory, active/inactive processes or memory, idle/active/total CPU ticks, and cumulative pages paged in / paged out
+  - [x] Track memory & CPU metrics: total/used/free memory, active/inactive processes or memory, idle/active/total CPU ticks, and cumulative pages paged in / paged out [Gian]
 
 - [ ] Process Memory Representation & Instructions
   - [x] Enforce per-process memory allocation rules (`[2^6, 2^{16}]` and power of 2; at least 64 bytes) and print `"invalid memory allocation"` if invalid [Gian]
@@ -23,11 +23,11 @@ This file will serve as a simple todo listfor what we still need implemented. Ti
   - [ ] Handle out-of-bounds/invalid memory access violations by shutting down the offending process and recording the timestamp (`<HH:MM:SS>`) and invalid hex address
 
 - [ ] Main Menu & Screen Commands
-  - [x] Update `screen -s <process_name> <process_memory_size>` to require and validate process memory size
+  - [x] Update `screen -s <process_name> <process_memory_size>` to require and validate process memory size [Gian]
   - [ ] Add `screen -c <process_name> <process_memory_size> "<instructions>"` to parse 1–50 semicolon-separated instructions (print `"invalid command"` if instruction count is outside 1–50)
   - [ ] Update `screen -r <process_name>` to print `"Process <process name> shut down due to memory access violation error that occurred at <HH:MM:SS>. <Hex memory address> invalid."` for processes terminated by a memory access violation (implementation can be a simple print to the process screen on access violation)
-  - [ ] Add `process-smi` command in main menu (CPU utilization, memory usage/utilization, and running processes with memory usage)
-  - [ ] Add `vmstat` command in main menu (detailed view of memory, pages paged in/out, and CPU ticks)
+  - [x] Add `process-smi` command in main menu (CPU utilization, memory usage/utilization, and running processes with memory usage) [Gian]
+  - [x] Add `vmstat` command in main menu (detailed view of memory, pages paged in/out, and CPU ticks) [Gian]
 
 - [ ] Deliverables & Pre-Quiz Prep
   - [ ] Update `README.txt` (group info, run instructions, entry file with `main`) and verify source code / repo
