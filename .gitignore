@@ -75,5 +75,6 @@ ccls-cache/*
 logs
 
 **csopesy-log.txt
+**csopesy-backing-store.txt
 
 **tempCodeRunnerFile**
