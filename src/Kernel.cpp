@@ -1,6 +1,8 @@
 #include "Kernel.h"
 #include "PrintCommand.h"
 #include "AddCommand.h"
+#include "ReadCommand.h"
+#include "WriteCommand.h"
 #include "ProcessScreen.h"
 #include "Operand.h"
 #include "Config.h"
@@ -304,6 +306,11 @@ void Kernel::run() {
             }
         }
 
+        // Print any memory access violation reported by a CPU worker onto the attached process screen
+        if (auto processScreen = std::dynamic_pointer_cast<ProcessScreen>(active)) {
+            processScreen->flushPendingNotices();
+        }
+
         // Update display buffer and render
         mainDisplay_.update(*currentScreen);
         mainDisplay_.draw();
@@ -330,8 +337,11 @@ bool Kernel::processNameTaken(const std::string& name) {
 }
 
 // Gives the process a random number of instructions between min-ins and max-ins.
-// For now every instruction is the default PRINT from the specs; scheduler-start
-// can replace this with randomized instruction types.
+// Each instruction is picked at random from:
+//   PRINT("Value from: " + x), ADD(x, x, 1-10), WRITE <addr> x, READ y <addr>
+// READ/WRITE addresses are random, 2-byte aligned and always inside the process's own memory, so
+// generated processes do not hit access violations. They skip the 64-byte symbol table segment
+// when the process has room beyond it.
 void Kernel::generateInstructions(ProcessScreen& process,
                                   std::optional<int> minIns,
                                   std::optional<int> maxIns) {
@@ -350,34 +360,62 @@ void Kernel::generateInstructions(ProcessScreen& process,
         effectiveMin, effectiveMax
     );
 
+    enum GeneratedInstruction { GEN_PRINT, GEN_ADD, GEN_WRITE, GEN_READ, GEN_COUNT };
+    std::uniform_int_distribution<int> typeDist(0, GEN_COUNT - 1);
     std::uniform_int_distribution<int> addDist(1, 10);
+
+    // Address range for READ/WRITE, in 2-byte (uint16) units
+    const std::uint64_t memSize = static_cast<std::uint64_t>(process.getAllocatedMemory());
+    const std::uint64_t varSize = SymbolTable::VARIABLE_SIZE_BYTES;
+    const std::uint64_t segmentSize = SymbolTable::SEGMENT_SIZE_BYTES;
+    // Past the symbol table if possible; otherwise past the slots of x and y (bytes 0-3)
+    const std::uint64_t lowestAddress = memSize > segmentSize ? segmentSize : 2 * varSize;
+    const std::uint64_t highestAddress = memSize - varSize;
+    std::uniform_int_distribution<std::uint64_t> addressDist(
+        lowestAddress / varSize, highestAddress / varSize
+    );
 
     std::uint64_t instructionCount = countDist(rng);
 
     for (std::uint64_t i = 0; i < instructionCount; ++i) {
+        switch (typeDist(rng)) {
+            case GEN_PRINT:
+                process.addCommand(
+                    std::make_shared<PrintCommand>(process.getPID(), "Value from: ", "x")
+                );
+                break;
 
-        if (i % 2 == 0) {
-            // Even index: PRINT the current value of x
-            process.addCommand(
-                std::make_shared<PrintCommand>(
-                    process.getPID(),
-                    "Value from: ",
-                    "x"
-                )
-            );
-        }
-        else {
-            // Odd index: ADD a random value (1-10) to x
-            int increment = addDist(rng);
+            case GEN_ADD:
+                process.addCommand(
+                    std::make_shared<AddCommand>(
+                        process.getPID(),
+                        "x",
+                        Operand::variable("x"),
+                        Operand::literal(addDist(rng))
+                    )
+                );
+                break;
 
-            process.addCommand(
-                std::make_shared<AddCommand>(
-                    process.getPID(),
-                    "x",
-                    Operand::variable("x"),
-                    Operand::literal(increment)
-                )
-            );
+            case GEN_WRITE:
+                process.addCommand(
+                    std::make_shared<WriteCommand>(
+                        process.getPID(),
+                        addressDist(rng) * varSize,
+                        Operand::variable("x")
+                    )
+                );
+                break;
+
+            case GEN_READ:
+            default:
+                process.addCommand(
+                    std::make_shared<ReadCommand>(
+                        process.getPID(),
+                        "y",
+                        addressDist(rng) * varSize
+                    )
+                );
+                break;
         }
     }
 }

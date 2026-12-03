@@ -1,6 +1,8 @@
 #include "ProcessControlBlock.h"
 #include "TimeUtil.h"
+#include "MemoryAddress.h"
 #include <algorithm>
+#include <stdexcept>
 
 ProcessControlBlock::ProcessControlBlock(int pid,
                                          const std::string& name,
@@ -50,7 +52,9 @@ void ProcessControlBlock::jumpLines(int jump) {
 }
 
 bool ProcessControlBlock::hasFinished() const {
-    return programCounter_ >= static_cast<int>(commandList.size());
+    // A process shut down by a memory access violation is finished, wherever its PC is
+    return memoryViolation_.load(std::memory_order_acquire) ||
+           programCounter_ >= static_cast<int>(commandList.size());
 }
 
 int ProcessControlBlock::getPID() const {
@@ -139,4 +143,86 @@ int ProcessControlBlock::getSleepTicks() const {
 
 void ProcessControlBlock::clearSleep() {
     sleepTicks_.store(0);
+}
+
+bool ProcessControlBlock::isValidMemoryAddress(std::uint64_t address) const {
+    // A uint16 needs 2 bytes: [address, address + 1] must both lie inside the process's memory
+    const std::uint64_t size = static_cast<std::uint64_t>(allocatedMemoryBytes_);
+    return size >= SymbolTable::VARIABLE_SIZE_BYTES &&
+           address <= size - SymbolTable::VARIABLE_SIZE_BYTES;
+}
+
+MemoryAccessResult ProcessControlBlock::readMemoryUint16(std::uint64_t address, std::uint16_t& outValue) {
+    if (!isValidMemoryAddress(address)) {
+        raiseMemoryAccessViolation(address);
+        return MemoryAccessResult::VIOLATION;
+    }
+    if (!memoryManager_) {
+        outValue = 0;
+        return MemoryAccessResult::OK;
+    }
+
+    try {
+        // Page faults are handled inside the memory manager; a never-written page is zero-filled,
+        // so an uninitialized block reads as 0
+        outValue = memoryManager_->readVirtualUint16(pid_, static_cast<std::size_t>(address), pageTable_);
+        return MemoryAccessResult::OK;
+    } catch (const std::out_of_range&) {
+        raiseMemoryAccessViolation(address);
+        return MemoryAccessResult::VIOLATION;
+    } catch (const std::runtime_error&) {
+        return MemoryAccessResult::RETRY;
+    }
+}
+
+MemoryAccessResult ProcessControlBlock::writeMemoryUint16(std::uint64_t address, std::uint16_t value) {
+    if (!isValidMemoryAddress(address)) {
+        raiseMemoryAccessViolation(address);
+        return MemoryAccessResult::VIOLATION;
+    }
+    if (!memoryManager_) {
+        return MemoryAccessResult::OK;
+    }
+
+    try {
+        memoryManager_->writeVirtualUint16(pid_, static_cast<std::size_t>(address), value, pageTable_);
+        return MemoryAccessResult::OK;
+    } catch (const std::out_of_range&) {
+        raiseMemoryAccessViolation(address);
+        return MemoryAccessResult::VIOLATION;
+    } catch (const std::runtime_error&) {
+        return MemoryAccessResult::RETRY;
+    }
+}
+
+void ProcessControlBlock::raiseMemoryAccessViolation(std::uint64_t address) {
+    // Only the CPU worker currently running this process calls this, so a plain check is enough
+    if (memoryViolation_.load(std::memory_order_acquire)) {
+        return;
+    }
+    violationTime_ = currentClockTime();
+    violationAddress_ = address;
+    memoryViolation_.store(true, std::memory_order_release);
+
+    onMemoryAccessViolation();
+}
+
+bool ProcessControlBlock::hasMemoryAccessViolation() const {
+    return memoryViolation_.load(std::memory_order_acquire);
+}
+
+const std::string& ProcessControlBlock::getMemoryAccessViolationTime() const {
+    return violationTime_;
+}
+
+std::uint64_t ProcessControlBlock::getMemoryAccessViolationAddress() const {
+    return violationAddress_;
+}
+
+std::string ProcessControlBlock::getMemoryAccessViolationMessage() const {
+    if (!hasMemoryAccessViolation()) {
+        return "";
+    }
+    return "Process " + name_ + " shut down due to memory access violation error that occurred at " +
+           violationTime_ + ". " + formatHexAddress(violationAddress_) + " invalid.";
 }

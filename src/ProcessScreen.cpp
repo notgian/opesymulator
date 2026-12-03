@@ -47,9 +47,28 @@ void ProcessScreen::printLogs() {
     print("Logs:");
     printLines(logs_);
 
-    if (getState() == ProcessState::TERMINATED) {
+    if (hasMemoryAccessViolation()) {
+        print("");
+        print(getMemoryAccessViolationMessage());
+    } else if (getState() == ProcessState::TERMINATED) {
         print("\nFinished!");
     }
+}
+
+void ProcessScreen::printMemoryAccessViolation() {
+    if (!hasMemoryAccessViolation()) return;
+    std::lock_guard<std::recursive_mutex> lock(screenMutex_);
+    print(getMemoryAccessViolationMessage());
+}
+
+void ProcessScreen::flushPendingNotices() {
+    if (pendingViolationNotice_.exchange(false)) {
+        printMemoryAccessViolation();
+    }
+}
+
+void ProcessScreen::onMemoryAccessViolation() {
+    pendingViolationNotice_.store(true);
 }
 
 void ProcessScreen::handleKeyPress(char key) {

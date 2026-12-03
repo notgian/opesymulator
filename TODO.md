@@ -15,12 +15,12 @@ This file will serve as a simple todo listfor what we still need implemented. Ti
   - [x] Implement backing store file (`csopesy-backing-store.txt`) read/write operations for swapping/evicting pages or context-switching processes when memory is low [Gian]
   - [x] Track memory & CPU metrics: total/used/free memory, active/inactive processes or memory, idle/active/total CPU ticks, and cumulative pages paged in / paged out [Gian]
 
-- [ ] Process Memory Representation & Instructions
+- [x] Process Memory Representation & Instructions
   - [x] Enforce per-process memory allocation rules (`[2^6, 2^{16}]` and power of 2; at least 64 bytes) and print `"invalid memory allocation"` if invalid [Gian]
   - [x] Implement fixed 64-byte symbol table segment per process storing up to 32 `uint16` variables (2 bytes each, clamped to `[0, max(uint16)]`; ignore new variable declarations once the 32-variable limit is reached) [Gian]
-  - [ ] Implement `READ (var, memory_address)` (hex address; uninitialized block reads as `0`) and `WRITE (memory_address, value)` (`uint16` value written to hex address)
-  - [ ] Include `READ` and `WRITE` instructions in randomized instruction generation for `scheduler-start`
-  - [ ] Handle out-of-bounds/invalid memory access violations by shutting down the offending process and recording the timestamp (`<HH:MM:SS>`) and invalid hex address
+  - [x] Implement `READ (var, memory_address)` (hex address; uninitialized block reads as `0`) and `WRITE (memory_address, value)` (`uint16` value written to hex address)
+  - [x] Include `READ` and `WRITE` instructions in randomized instruction generation for `scheduler-start`
+  - [x] Handle out-of-bounds/invalid memory access violations by shutting down the offending process and recording the timestamp (`<HH:MM:SS>`) and invalid hex address
 
 - [ ] Main Menu & Screen Commands
   - [x] Update `screen -s <process_name> <process_memory_size>` to require and validate process memory size [Gian]

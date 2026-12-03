@@ -12,7 +12,9 @@ enum class ICommandType {
     DECLARE,
     ADD,
     SUBTRACT,
-    SLEEP
+    SLEEP,
+    READ,
+    WRITE
 };
 
 class ICommand {
