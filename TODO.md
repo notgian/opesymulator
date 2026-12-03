@@ -24,7 +24,7 @@ This file will serve as a simple todo listfor what we still need implemented. Ti
 
 - [ ] Main Menu & Screen Commands
   - [x] Update `screen -s <process_name> <process_memory_size>` to require and validate process memory size [Gian]
-  - [ ] Add `screen -c <process_name> <process_memory_size> "<instructions>"` to parse 1–50 semicolon-separated instructions (print `"invalid command"` if instruction count is outside 1–50)
+  - [x] Add `screen -c <process_name> <process_memory_size> "<instructions>"` to parse 1–50 semicolon-separated instructions (print `"invalid command"` if instruction count is outside 1–50) [MJ]
   - [ ] Update `screen -r <process_name>` to print `"Process <process name> shut down due to memory access violation error that occurred at <HH:MM:SS>. <Hex memory address> invalid."` for processes terminated by a memory access violation (implementation can be a simple print to the process screen on access violation)
   - [x] Add `process-smi` command in main menu (CPU utilization, memory usage/utilization, and running processes with memory usage) [Gian]
   - [x] Add `vmstat` command in main menu (detailed view of memory, pages paged in/out, and CPU ticks) [Gian]
