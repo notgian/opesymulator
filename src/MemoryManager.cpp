@@ -1,18 +1,53 @@
 #include "MemoryManager.h"
-#include "PhysicalMemory.h"
+#include <cerrno>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 MemoryManager::MemoryManager(PhysicalMemory& physicalMemory,
                              const std::string& backingStorePath,
                              PageReplacementPolicy policy)
     : physicalMemory_(physicalMemory),
-      backingStorePath_(backingStorePath),
+      backingStorePath_(resolveBackingStorePath(backingStorePath)),
       policy_(policy) {
     initializeBackingStoreFile();
+}
+
+MemoryManager::~MemoryManager() {
+    std::lock_guard<std::mutex> lock(memoryMutex_);
+    if (backingFile_.is_open()) {
+        backingFile_.flush();
+        backingFile_.close();
+    }
+}
+
+std::string MemoryManager::resolveBackingStorePath(const std::string& requestedPath) {
+    // If the caller already gave an absolute or directory-qualified path, keep it as-is
+    if (requestedPath.find('/') != std::string::npos ||
+        requestedPath.find('\\') != std::string::npos ||
+        requestedPath.find(':') != std::string::npos) {
+        return requestedPath;
+    }
+
+#ifdef _WIN32
+    char exePath[MAX_PATH] = {0};
+    DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        std::string full(exePath, len);
+        std::size_t lastSlash = full.find_last_of("\\/");
+        if (lastSlash != std::string::npos) {
+            return full.substr(0, lastSlash + 1) + requestedPath;
+        }
+    }
+#endif
+    return requestedPath;
 }
 
 std::size_t MemoryManager::computeRequiredPages(std::size_t processMemoryBytes) const {
@@ -98,7 +133,7 @@ int MemoryManager::ensurePageResident(int pid,
     // Bring page contents into the frame: either from its indexed line in the backing store
     // or zero-initialized on initial demand allocation.
     if (entry.inBackingStore && entry.backingStoreLine > 0) {
-        const std::vector<std::uint8_t> restoredBytes = readPageFromBackingStore(entry.backingStoreLine);
+        const std::vector<std::uint8_t> restoredBytes = readPageFromBackingStoreLocked(entry.backingStoreLine);
         physicalMemory_.writeFrame(frameIdx, restoredBytes);
 
         // Free the backing store slot now that the page is back in physical RAM
@@ -345,19 +380,27 @@ std::size_t MemoryManager::writePageToBackingStore(int pid,
 }
 
 std::vector<std::uint8_t> MemoryManager::readPageFromBackingStore(std::size_t lineIndex) const {
+    std::lock_guard<std::mutex> lock(memoryMutex_);
+    return readPageFromBackingStoreLocked(lineIndex);
+}
+
+std::vector<std::uint8_t> MemoryManager::readPageFromBackingStoreLocked(std::size_t lineIndex) const {
     if (lineIndex == 0) {
         throw std::out_of_range("Line 0 is reserved for paging metadata in the backing store.");
     }
-
-    std::ifstream inFile(backingStorePath_);
-    if (!inFile.is_open()) {
-        throw std::runtime_error("Unable to open backing store file: " + backingStorePath_);
+    if (!backingFile_.is_open()) {
+        throw std::runtime_error("Backing store file is not open: " + backingStorePath_);
     }
 
-    // Line 0 is the paging information header; data lines start at index 1.
+    backingFile_.clear();
+    backingFile_.seekg(0, std::ios::beg);
+
     std::string line;
     std::size_t currentLine = 0;
-    while (std::getline(inFile, line)) {
+    while (std::getline(backingFile_, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         if (currentLine == lineIndex) {
             return hexLineToBytes(line, physicalMemory_.getFrameSize());
         }
@@ -393,10 +436,6 @@ std::size_t MemoryManager::getProcessMemoryUsage(int pid) const {
     return physicalMemory_.getProcessResidentBytes(pid);
 }
 
-PhysicalMemory& MemoryManager::getPhysicalMemory() const {
-   return physicalMemory_;
-}
-
 int MemoryManager::selectVictimFrameLocked() const {
     const std::vector<FrameInfo> frames = physicalMemory_.getAllFrameInfo();
     int victimIndex = -1;
@@ -421,13 +460,39 @@ int MemoryManager::selectVictimFrameLocked() const {
 void MemoryManager::initializeBackingStoreFile() {
     std::lock_guard<std::mutex> lock(memoryMutex_);
     backingSlots_.clear();
+
+    if (backingFile_.is_open()) {
+        backingFile_.close();
+    }
+
+    // Open in binary mode so content.size() equals the exact number of bytes written on Windows
+    backingFile_.open(backingStorePath_, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!backingFile_.is_open()) {
+        const std::string fallbackPath = DEFAULT_BACKING_STORE_PATH;
+        backingFile_.clear();
+        backingFile_.open(fallbackPath, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
+        if (!backingFile_.is_open()) {
+            throw std::runtime_error(
+                "Failed to write backing store file: " + backingStorePath_ +
+                " (" + std::strerror(errno) + ")"
+            );
+        }
+        backingStorePath_ = fallbackPath;
+    }
+
     flushBackingStoreFileLocked();
 }
 
-void MemoryManager::flushBackingStoreFileLocked() const {
-    std::ofstream outFile(backingStorePath_, std::ios::trunc);
-    if (!outFile.is_open()) {
-        throw std::runtime_error("Failed to write backing store file: " + backingStorePath_);
+void MemoryManager::flushBackingStoreFileLocked() {
+    if (!backingFile_.is_open()) {
+        backingFile_.clear();
+        backingFile_.open(backingStorePath_, std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary);
+        if (!backingFile_.is_open()) {
+            throw std::runtime_error(
+                "Failed to write backing store file: " + backingStorePath_ +
+                " (" + std::strerror(errno) + ")"
+            );
+        }
     }
 
     std::size_t activeStoredPages = 0;
@@ -435,19 +500,55 @@ void MemoryManager::flushBackingStoreFileLocked() const {
         if (slot.inUse) ++activeStoredPages;
     }
 
+    std::ostringstream buffer;
     // Line 0 (first line): Paging configuration & runtime state
-    outFile << "max-overall-mem=" << physicalMemory_.getTotalBytes()
-            << " mem-per-frame=" << physicalMemory_.getFrameSize()
-            << " total-frames=" << physicalMemory_.getTotalFrames()
-            << " stored-pages=" << activeStoredPages
-            << " paged-in=" << numPagedIn_.load()
-            << " paged-out=" << numPagedOut_.load()
-            << "\n";
+    buffer << "max-overall-mem=" << physicalMemory_.getTotalBytes()
+           << " mem-per-frame=" << physicalMemory_.getFrameSize()
+           << " total-frames=" << physicalMemory_.getTotalFrames()
+           << " stored-pages=" << activeStoredPages
+           << " paged-in=" << numPagedIn_.load()
+           << " paged-out=" << numPagedOut_.load()
+           << "\n";
 
     // Lines 1..N: Exact hex bytes per stored page
     for (const auto& slot : backingSlots_) {
-        outFile << slot.hexLine << "\n";
+        buffer << slot.hexLine << "\n";
     }
+
+    const std::string content = buffer.str();
+
+    backingFile_.clear();
+    backingFile_.seekp(0, std::ios::beg);
+    backingFile_.write(content.data(), static_cast<std::streamsize>(content.size()));
+    backingFile_.flush();
+
+    if (!backingFile_) {
+        throw std::runtime_error(
+            "Failed to flush backing store file: " + backingStorePath_ +
+            " (" + std::strerror(errno) + ")"
+        );
+    }
+
+#ifdef _WIN32
+    // Now that backingFile_ is binary and flushed, content.size() matches the exact EOF position
+    HANDLE hFile = CreateFileA(
+        backingStorePath_.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER pos;
+        pos.QuadPart = static_cast<LONGLONG>(content.size());
+        if (SetFilePointerEx(hFile, pos, nullptr, FILE_BEGIN)) {
+            SetEndOfFile(hFile);
+        }
+        CloseHandle(hFile);
+    }
+#endif
 }
 
 std::string MemoryManager::bytesToHexLine(const std::vector<std::uint8_t>& bytes) {

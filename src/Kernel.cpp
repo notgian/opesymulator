@@ -210,6 +210,14 @@ void Kernel::onInitialization() {
         return CommandResult{CommandStatus::SUCCESS, {"Report generated at " + reportPath + "!"}};
     }, "  report-util      - saves the CPU utilization report to csopesy-log.txt" );
 
+    interpreter_.registerCommand("process-smi", [this](const std::string& args) {
+        return CommandResult{CommandStatus::SUCCESS, buildProcessSmiReport()};
+    }, "  process-smi      - displays memory utilization and running process memory usage");
+
+    interpreter_.registerCommand("vmstat", [this](const std::string& args) {
+        return CommandResult{CommandStatus::SUCCESS, buildVmstatReport()};
+    }, "  vmstat           - displays detailed memory, paging, and CPU tick statistics");
+
     // Multi-threaded execution: 1 scheduler thread + 1 worker thread per core.
     // Everything is queued now (first-come-first-serve order = screen_01 first).
     for (const auto& pcb : allProcesses_) {
@@ -433,6 +441,96 @@ std::vector<std::string> Kernel::buildUtilizationReport() {
     }
 
     out.push_back(separator);
+
+    return out;
+}
+
+std::vector<std::string> Kernel::buildProcessSmiReport() {
+    const std::string dashLine(58, '-');
+    const std::string eqLine(58, '=');
+    std::vector<std::string> out;
+
+    const std::vector<RunningEntry> running = cpu_->getRunningProcesses();
+    const int coresTotal = cpu_->getNumCores();
+    const int coresUsed = static_cast<int>(running.size());
+    const int cpuUtil = coresTotal > 0 ? (coresUsed * 100) / coresTotal : 0;
+
+    const MemoryStatsSnapshot memStats = memoryManager_->getStats();
+    const std::size_t memUtil = memStats.totalMemoryBytes > 0
+        ? (memStats.usedMemoryBytes * 100) / memStats.totalMemoryBytes
+        : 0;
+
+    out.push_back(dashLine);
+    out.push_back("|        PROCESS-SMI V01.00 Driver Version: 01.00        |");
+    out.push_back(dashLine);
+    out.push_back("CPU-Util: " + std::to_string(cpuUtil) + "%");
+    out.push_back("Memory Usage: " + std::to_string(memStats.usedMemoryBytes) + "B / " +
+                  std::to_string(memStats.totalMemoryBytes) + "B");
+    out.push_back("Memory Util: " + std::to_string(memUtil) + "%");
+    out.push_back("");
+    out.push_back(eqLine);
+    out.push_back("Running processes and memory usage:");
+    out.push_back(dashLine);
+
+    // List all active (non-terminated) processes that currently occupy physical memory frames
+    std::vector<std::shared_ptr<ProcessControlBlock>> processes;
+    {
+        std::lock_guard<std::mutex> lock(processesMutex_);
+        processes = allProcesses_;
+    }
+
+    char buf[128];
+    bool anyProcess = false;
+    for (const auto& p : processes) {
+        if (p->getState() == ProcessState::TERMINATED) continue;
+        const std::size_t residentBytes = memoryManager_->getProcessMemoryUsage(p->getPID());
+        if (residentBytes == 0) continue;
+
+        std::snprintf(buf, sizeof(buf), "%-16s %zuB", p->getName().c_str(), residentBytes);
+        out.push_back(buf);
+        anyProcess = true;
+    }
+
+    if (!anyProcess) {
+        out.push_back("No processes currently occupying physical memory.");
+    }
+
+    out.push_back(dashLine);
+    return out;
+}
+
+std::vector<std::string> Kernel::buildVmstatReport() {
+    std::vector<std::string> out;
+    char buf[128];
+
+    const MemoryStatsSnapshot memStats = memoryManager_->getStats();
+    const std::uint64_t idleTicks = cpu_->getIdleCpuTicks();
+    const std::uint64_t activeTicks = cpu_->getActiveCpuTicks();
+    const std::uint64_t totalTicks = cpu_->getTotalCpuTicks();
+
+    std::snprintf(buf, sizeof(buf), "%12zu B total memory", memStats.totalMemoryBytes);
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12zu B used memory", memStats.usedMemoryBytes);
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12zu B free memory", memStats.freeMemoryBytes);
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12llu idle cpu ticks", static_cast<unsigned long long>(idleTicks));
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12llu active cpu ticks", static_cast<unsigned long long>(activeTicks));
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12llu total cpu ticks", static_cast<unsigned long long>(totalTicks));
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12llu pages paged in", static_cast<unsigned long long>(memStats.numPagedIn));
+    out.push_back(buf);
+
+    std::snprintf(buf, sizeof(buf), "%12llu pages paged out", static_cast<unsigned long long>(memStats.numPagedOut));
+    out.push_back(buf);
 
     return out;
 }

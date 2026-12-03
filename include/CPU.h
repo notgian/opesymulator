@@ -83,6 +83,10 @@ public:
     std::uint64_t advanceTick();
     std::uint64_t currentTick() const;
 
+    std::uint64_t getActiveCpuTicks() const;
+    std::uint64_t getIdleCpuTicks() const;
+    std::uint64_t getTotalCpuTicks() const;
+
     friend class Scheduler;
 
 
@@ -111,6 +115,9 @@ private:
     std::atomic<std::uint64_t> tick_{0};
     std::mutex tickMutex_;
     std::condition_variable tickCv_;
+
+    std::atomic<std::uint64_t> activeCpuTicks_{0};
+    std::atomic<std::uint64_t> idleCpuTicks_{0};
 
     SleepCallback onSleep_;
     PreemptCallback onPreempt_;

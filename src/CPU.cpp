@@ -220,6 +220,21 @@ std::vector<RunningEntry> CPU::getRunningProcesses() const {
 }
 
 std::uint64_t CPU::advanceTick() {
+    std::uint64_t activeNow = 0;
+    std::uint64_t idleNow = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& core : cores_) {
+            if (core.isBusy && core.currentProcess != nullptr) {
+                ++activeNow;
+            } else {
+                ++idleNow;
+            }
+        }
+    }
+    activeCpuTicks_.fetch_add(activeNow);
+    idleCpuTicks_.fetch_add(idleNow);
+
     std::uint64_t now;
     {
         std::lock_guard<std::mutex> lock(tickMutex_);
@@ -227,6 +242,18 @@ std::uint64_t CPU::advanceTick() {
     }
     tickCv_.notify_all();
     return now;
+}
+
+std::uint64_t CPU::getActiveCpuTicks() const {
+    return activeCpuTicks_.load();
+}
+
+std::uint64_t CPU::getIdleCpuTicks() const {
+    return idleCpuTicks_.load();
+}
+
+std::uint64_t CPU::getTotalCpuTicks() const {
+    return activeCpuTicks_.load() + idleCpuTicks_.load();
 }
 
 std::uint64_t CPU::currentTick() const {
