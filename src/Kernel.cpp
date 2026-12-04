@@ -1,12 +1,19 @@
 #include "Kernel.h"
 #include "PrintCommand.h"
 #include "AddCommand.h"
+#include "ProcessControlBlock.h"
 #include "ReadCommand.h"
 #include "WriteCommand.h"
+#include "DeclareCommand.h"
+#include "SubtractCommand.h"
+#include "SleepCommand.h"
+#include "MemoryAddress.h"
 #include "ProcessScreen.h"
 #include "Operand.h"
 #include "Config.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -40,6 +47,176 @@ namespace {
         }
         if (!isValidMemoryPowerOfTwo(val)) return false;
         outBytes = static_cast<std::size_t>(val);
+        return true;
+    }
+
+    // ---- 'screen -c' instruction parsing ----
+
+    constexpr std::size_t MIN_CUSTOM_INSTRUCTIONS = 1;
+    constexpr std::size_t MAX_CUSTOM_INSTRUCTIONS = 50;
+    constexpr int UINT8_MAX_VALUE = 255;
+
+    bool isVariableName(const std::string& token) {
+        if (token.empty()) return false;
+        if (!std::isalpha(static_cast<unsigned char>(token[0])) && token[0] != '_') return false;
+        for (char c : token) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') return false;
+        }
+        return true;
+    }
+
+    // Parses a decimal literal, clamping anything above maxValue
+    bool parseLiteral(const std::string& token, int maxValue, int& outValue) {
+        if (token.empty()) return false;
+        long long val = 0;
+        for (char c : token) {
+            if (c < '0' || c > '9') return false;
+            val = std::min<long long>(val * 10 + (c - '0'), maxValue);
+        }
+        outValue = static_cast<int>(val);
+        return true;
+    }
+
+    std::optional<Operand> parseOperand(const std::string& token) {
+        int value = 0;
+        if (parseLiteral(token, UINT16_MAX_VALUE, value)) return Operand::literal(value);
+        if (isVariableName(token)) return Operand::variable(token);
+        return std::nullopt;
+    }
+
+    // Removes the outer quotes around the instruction list and turns \" into "
+    std::string unquoteInstructions(const std::string& text) {
+        std::string result;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '\\' && i + 1 < text.size() && text[i + 1] == '"') continue;
+            result.push_back(text[i]);
+        }
+        result = trimSpaces(result);
+        if (result.size() >= 2 && result.front() == '"' && result.back() == '"') {
+            result = result.substr(1, result.size() - 2);
+        }
+        return result;
+    }
+
+    // Splits on semicolons, except ones inside a PRINT string
+    std::vector<std::string> splitInstructions(const std::string& text) {
+        std::vector<std::string> parts;
+        std::string current;
+        bool inString = false;
+
+        for (char c : text) {
+            if (c == '"') inString = !inString;
+            if (c == ';' && !inString) {
+                parts.push_back(trimSpaces(current));
+                current.clear();
+            } else {
+                current.push_back(c);
+            }
+        }
+
+        // A trailing semicolon does not count as an extra instruction
+        std::string last = trimSpaces(current);
+        if (!last.empty()) parts.push_back(last);
+        return parts;
+    }
+
+    // PRINT("msg"), PRINT("msg" + var) or PRINT(var)
+    std::shared_ptr<ICommand> parsePrint(int pid, const std::string& body) {
+        if (isVariableName(body)) return std::make_shared<PrintCommand>(pid, "", body);
+        if (body.empty() || body.front() != '"') return nullptr;
+
+        std::size_t closingQuote = body.find('"', 1);
+        if (closingQuote == std::string::npos) return nullptr;
+
+        std::string message = body.substr(1, closingQuote - 1);
+        std::string rest = trimSpaces(body.substr(closingQuote + 1));
+        if (rest.empty()) return std::make_shared<PrintCommand>(pid, message);
+        if (rest.front() != '+') return nullptr;
+
+        std::string varName = trimSpaces(rest.substr(1));
+        if (!isVariableName(varName)) return nullptr;
+        return std::make_shared<PrintCommand>(pid, message, varName);
+    }
+
+    // Accepts both "ADD x y 1" and "ADD(x, y, 1)". Returns nullptr if the instruction is malformed.
+    std::shared_ptr<ICommand> parseInstruction(int pid, const std::string& text) {
+        std::size_t opcodeEnd = 0;
+        while (opcodeEnd < text.size() && std::isalpha(static_cast<unsigned char>(text[opcodeEnd]))) {
+            ++opcodeEnd;
+        }
+
+        std::string opcode = text.substr(0, opcodeEnd);
+        for (char& c : opcode) {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+
+        std::string body = trimSpaces(text.substr(opcodeEnd));
+        if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
+            body = trimSpaces(body.substr(1, body.size() - 2));
+        }
+
+        if (opcode == "PRINT") return parsePrint(pid, body);
+
+        std::replace(body.begin(), body.end(), ',', ' ');
+        std::istringstream iss(body);
+        std::vector<std::string> args;
+        for (std::string token; iss >> token;) {
+            args.push_back(token);
+        }
+
+        if (opcode == "DECLARE") {
+            int value = 0;
+            if (args.size() != 2 || !isVariableName(args[0]) ||
+                !parseLiteral(args[1], UINT16_MAX_VALUE, value)) return nullptr;
+            return std::make_shared<DeclareCommand>(pid, args[0], value);
+        }
+
+        if (opcode == "ADD" || opcode == "SUBTRACT") {
+            if (args.size() != 3 || !isVariableName(args[0])) return nullptr;
+            std::optional<Operand> lhs = parseOperand(args[1]);
+            std::optional<Operand> rhs = parseOperand(args[2]);
+            if (!lhs || !rhs) return nullptr;
+            if (opcode == "ADD") return std::make_shared<AddCommand>(pid, args[0], *lhs, *rhs);
+            return std::make_shared<SubtractCommand>(pid, args[0], *lhs, *rhs);
+        }
+
+        if (opcode == "READ") {
+            std::uint64_t address = 0;
+            if (args.size() != 2 || !isVariableName(args[0]) ||
+                !parseHexAddress(args[1], address)) return nullptr;
+            return std::make_shared<ReadCommand>(pid, args[0], address);
+        }
+
+        if (opcode == "WRITE") {
+            std::uint64_t address = 0;
+            if (args.size() != 2 || !parseHexAddress(args[0], address)) return nullptr;
+            std::optional<Operand> value = parseOperand(args[1]);
+            if (!value) return nullptr;
+            return std::make_shared<WriteCommand>(pid, address, *value);
+        }
+
+        if (opcode == "SLEEP") {
+            int ticks = 0;
+            if (args.size() != 1 || !parseLiteral(args[0], UINT8_MAX_VALUE, ticks)) return nullptr;
+            return std::make_shared<SleepCommand>(pid, static_cast<std::uint8_t>(ticks));
+        }
+
+        return nullptr;
+    }
+
+    // Returns false if there are not 1-50 instructions or any of them is malformed
+    bool parseInstructionList(int pid, const std::string& text, std::vector<std::shared_ptr<ICommand>>& outCommands) {
+        std::vector<std::string> parts = splitInstructions(text);
+        if (parts.size() < MIN_CUSTOM_INSTRUCTIONS || parts.size() > MAX_CUSTOM_INSTRUCTIONS) {
+            return false;
+        }
+
+        outCommands.clear();
+        for (const std::string& part : parts) {
+            std::shared_ptr<ICommand> command = parseInstruction(pid, part);
+            if (!command) return false;
+            outCommands.push_back(command);
+        }
         return true;
     }
 }
@@ -158,6 +335,50 @@ void Kernel::onInitialization() {
             return CommandResult{CommandStatus::SUCCESS, {"Process '" + procName + "' created!"}};
         });
 
+    // 'screen -c' creates a new process that runs the given 1-50 semicolon-separated instructions
+    interpreter_.registerCommand("screen -c", [this](const std::string& args) {
+            std::istringstream iss(args);
+            std::string procName, memToken, instructionText;
+            if (!(iss >> procName)) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"Usage: screen -c <process_name> <process_memory_size> \"<instructions>\""}};
+            }
+            if (!(iss >> memToken)) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"invalid memory allocation"}};
+            }
+            std::getline(iss, instructionText);
+            instructionText = unquoteInstructions(instructionText);
+
+            std::size_t memSize = 0;
+            if (!parseMemorySizeArg(memToken, memSize) || !canAllocateProcessMemory(memSize)) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"invalid memory allocation"}};
+            }
+
+            // Checked before the process is created so a bad command does not use up a PID
+            std::vector<std::shared_ptr<ICommand>> commands;
+            if (!parseInstructionList(0, instructionText, commands)) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"invalid command"}};
+            }
+
+            if (findProcess(procName)) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " already exists."}};
+            }
+
+            std::shared_ptr<ProcessScreen> process = createProcess(procName, memSize);
+            if (!process) {
+                return CommandResult{CommandStatus::CMD_ERROR, {"invalid memory allocation"}};
+            }
+
+            parseInstructionList(process->getPID(), instructionText, commands);
+            for (const auto& command : commands) {
+                process->addCommand(command);
+            }
+
+            registerProcess(process);
+            scheduleProcess(process);
+
+            return CommandResult{CommandStatus::SUCCESS, {"Process '" + procName + "' created!"}};
+        });
+
     // 'screen -r' reattaches to a process that has not finished yet
     interpreter_.registerCommand("screen -r", [this](const std::string& args) {
         std::string procName = trimSpaces(args);
@@ -167,7 +388,10 @@ void Kernel::onInitialization() {
 
         std::shared_ptr<ProcessScreen> process = findProcess(procName);
         if (!process || process->getState() == ProcessState::TERMINATED) {
-            return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
+            if (process->hasMemoryAccessViolation())
+                return CommandResult{CommandStatus::CMD_ERROR, {process->getMemoryAccessViolationMessage()}};
+            else
+                return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
         }
 
         attachScreen(process);
@@ -471,7 +695,7 @@ std::vector<std::string> Kernel::buildUtilizationReport() {
 
     out.push_back("Finished processes:");
     for (const auto& p : processes) {
-        if (p->getState() != ProcessState::TERMINATED) continue;
+        if (p->getState() != ProcessState::TERMINATED || p->hasMemoryAccessViolation()) continue;
         std::snprintf(buf, sizeof(buf), "%-12s (%s)    Finished   %d / %d",
                 p->getName().c_str(), p->getCreationTime().c_str(),
                 p->getProgramCounter(), p->getTotalCommands());
