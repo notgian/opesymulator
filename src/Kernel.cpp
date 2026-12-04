@@ -1,6 +1,7 @@
 #include "Kernel.h"
 #include "PrintCommand.h"
 #include "AddCommand.h"
+#include "ProcessControlBlock.h"
 #include "ReadCommand.h"
 #include "WriteCommand.h"
 #include "DeclareCommand.h"
@@ -387,7 +388,10 @@ void Kernel::onInitialization() {
 
         std::shared_ptr<ProcessScreen> process = findProcess(procName);
         if (!process || process->getState() == ProcessState::TERMINATED) {
-            return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
+            if (process->hasMemoryAccessViolation())
+                return CommandResult{CommandStatus::CMD_ERROR, {process->getMemoryAccessViolationMessage()}};
+            else
+                return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
         }
 
         attachScreen(process);
@@ -691,7 +695,7 @@ std::vector<std::string> Kernel::buildUtilizationReport() {
 
     out.push_back("Finished processes:");
     for (const auto& p : processes) {
-        if (p->getState() != ProcessState::TERMINATED) continue;
+        if (p->getState() != ProcessState::TERMINATED || p->hasMemoryAccessViolation()) continue;
         std::snprintf(buf, sizeof(buf), "%-12s (%s)    Finished   %d / %d",
                 p->getName().c_str(), p->getCreationTime().c_str(),
                 p->getProgramCounter(), p->getTotalCommands());
