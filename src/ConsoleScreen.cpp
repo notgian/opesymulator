@@ -158,6 +158,47 @@ void ConsoleScreen::showOutputFrom(size_t firstLine) {
     scrollOffset_ = total - rows - firstLine;                      // first line lands at the top row
 }
 
+void pushBackWrap(std::vector<std::string>& visible, std::size_t maxWidth, const std::string& text) {
+    if (maxWidth == 0) return;
+
+    std::size_t lineStart = 0;
+    while (lineStart <= text.size()) {
+        std::size_t newlinePos = text.find('\n', lineStart);
+        std::string segment = (newlinePos == std::string::npos)
+            ? text.substr(lineStart)
+            : text.substr(lineStart, newlinePos - lineStart);
+
+        if (segment.empty()) {
+            visible.push_back("");
+        } else {
+            std::size_t pos = 0;
+            while (pos < segment.size()) {
+                std::size_t remaining = segment.size() - pos;
+                if (remaining <= maxWidth) {
+                    visible.push_back(segment.substr(pos));
+                    break;
+                }
+
+                // Prefer breaking at the last space within maxWidth so words aren't split mid-word
+                std::size_t splitLen = maxWidth;
+                std::size_t lastSpace = segment.rfind(' ', pos + maxWidth);
+                if (lastSpace != std::string::npos && lastSpace > pos) {
+                    splitLen = lastSpace - pos;
+                    visible.push_back(segment.substr(pos, splitLen));
+                    pos = lastSpace + 1; // skip the space at the wrap boundary
+                } else {
+                    // No space in range (e.g., long hex string or path): hard-wrap at maxWidth
+                    visible.push_back(segment.substr(pos, splitLen));
+                    pos += splitLen;
+                }
+            }
+        }
+
+        if (newlinePos == std::string::npos) break;
+        lineStart = newlinePos + 1;
+    }
+}
+
 std::vector<std::string> ConsoleScreen::buildVisibleLines() {
     std::vector<std::string> visible;
 
@@ -170,7 +211,7 @@ std::vector<std::string> ConsoleScreen::buildVisibleLines() {
     const int endIndex = std::min(totalHistory, startIndex + rowsForHistory);
 
     for (int i = startIndex; i < endIndex; ++i) {
-        visible.push_back(history_[i]);
+        pushBackWrap(visible, width_, history_[i]);
     }
 
     if (scrollOffset_ > 0) {
@@ -178,7 +219,7 @@ std::vector<std::string> ConsoleScreen::buildVisibleLines() {
         visible.push_back("-- scrolled up " + std::to_string(scrollOffset_) +
                           " lines | PgUp/PgDn  Home/End | type to return --");
     } else {
-        visible.push_back(prompt_ + inputBuffer_);
+        pushBackWrap(visible, width_, prompt_ + inputBuffer_);
     }
     return visible;
 }

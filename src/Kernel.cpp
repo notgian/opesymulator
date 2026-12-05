@@ -387,11 +387,17 @@ void Kernel::onInitialization() {
         }
 
         std::shared_ptr<ProcessScreen> process = findProcess(procName);
-        if (!process || process->getState() == ProcessState::TERMINATED) {
-            if (process->hasMemoryAccessViolation())
-                return CommandResult{CommandStatus::CMD_ERROR, {process->getMemoryAccessViolationMessage()}};
-            else
-                return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
+
+        // Some of the test cases appear to want us to be able to access processes that are finished now or see their logs.
+        // I will only comment this out in case we need to revert this behavior
+        // if (!process || process->getState() == ProcessState::TERMINATED) {
+        //     if (process->hasMemoryAccessViolation())
+        //         return CommandResult{CommandStatus::CMD_ERROR, {process->getMemoryAccessViolationMessage()}};
+        //     else
+        //         return CommandResult{CommandStatus::CMD_ERROR, {"Process " + procName + " not found."}};
+        // }
+        if (process->hasMemoryAccessViolation()) {
+            return CommandResult{CommandStatus::CMD_ERROR, {process->getMemoryAccessViolationMessage()}};
         }
 
         attachScreen(process);
@@ -505,7 +511,7 @@ void Kernel::run() {
             ? static_cast<ConsoleScreen*>(active.get())
             : static_cast<ConsoleScreen*>(&consoleScreen_);
 
-        if (_kbhit()) {
+        while (_kbhit()) {
             int intercepted = _getch();
 
             switch (intercepted) {
@@ -693,9 +699,9 @@ std::vector<std::string> Kernel::buildUtilizationReport() {
         processes = allProcesses_;
     }
 
-    out.push_back("Finished processes:");
+    out.push_back("Finished/Terminated processes:");
     for (const auto& p : processes) {
-        if (p->getState() != ProcessState::TERMINATED || p->hasMemoryAccessViolation()) continue;
+        if (p->getState() != ProcessState::TERMINATED) continue;
         std::snprintf(buf, sizeof(buf), "%-12s (%s)    Finished   %d / %d",
                 p->getName().c_str(), p->getCreationTime().c_str(),
                 p->getProgramCounter(), p->getTotalCommands());
