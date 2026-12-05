@@ -26,9 +26,9 @@ public:
     void printLogs();
 
     // Input handling functions
-    void handleKeyPress(char key);
-    void handleBackspace();
-    void handleEnter();
+    void handleKeyPress(char key) override;
+    void handleBackspace() override;
+    void handleEnter() override;
 
     void setOnExit(OnExitCallback callback);
 
@@ -45,7 +45,7 @@ protected:
     void onMemoryAccessViolation() override;
 
 private:
-    void refreshDisplay();
+    void refreshDisplay() override;
 
     std::vector<std::string> logs_;
 

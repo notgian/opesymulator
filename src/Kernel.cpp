@@ -740,6 +740,12 @@ std::vector<std::string> Kernel::buildProcessSmiReport() {
     out.push_back("Running processes and memory usage:");
     out.push_back(dashLine);
 
+    char headerBuf[128];
+    std::snprintf(headerBuf, sizeof(headerBuf), "%-16s %-18s %-18s",
+                  "Process Name", "Resident Memory", "Total Memory");
+    out.push_back(headerBuf);
+    out.push_back(dashLine);
+
     // List all active (non-terminated) processes that currently occupy physical memory frames
     std::vector<std::shared_ptr<ProcessControlBlock>> processes;
     {
@@ -754,7 +760,11 @@ std::vector<std::string> Kernel::buildProcessSmiReport() {
         const std::size_t residentBytes = memoryManager_->getProcessMemoryUsage(p->getPID());
         if (residentBytes == 0) continue;
 
-        std::snprintf(buf, sizeof(buf), "%-16s %zuB", p->getName().c_str(), residentBytes);
+        const std::string residentStr = std::to_string(residentBytes) + "B";
+        const std::string totalStr = std::to_string(p->getAllocatedMemory()) + "B";
+
+        std::snprintf(buf, sizeof(buf), "%-16s %-18s %-18s",
+                      p->getName().c_str(), residentStr.c_str(), totalStr.c_str());
         out.push_back(buf);
         anyProcess = true;
     }
